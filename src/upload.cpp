@@ -9,12 +9,14 @@
 #include <fstream>
 #include <iomanip>
 #include <mutex>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
 
 namespace {
-constexpr wchar_t baseEndpoint[] = L"http://localhost:3000/api/hotlap";
+constexpr wchar_t defaultEndpoint[] = L"http://localhost:3000/api/hotlap";
 constexpr size_t maxReplay = 20 * 1024 * 1024;
 constexpr size_t maxIni = 64 * 1024;
 constexpr char hex[] = "0123456789abcdef";
@@ -68,30 +70,25 @@ private:
     HINTERNET value_;
 };
 
-DWORD Send(const std::string& driverId, const Result& result, bool check, std::vector<char>& body,
+DWORD Send(const UploadState& state, const Result& result, bool check, std::vector<char>& body,
     const std::wstring& contentType = L"") {
-    URL_COMPONENTSW url{};
-    url.dwStructSize = sizeof(url);
-    url.dwHostNameLength = static_cast<DWORD>(-1);
-    url.dwUrlPathLength = static_cast<DWORD>(-1);
-    if (!WinHttpCrackUrl(baseEndpoint, 0, 0, &url)) return 0;
-    const std::wstring host(url.lpszHostName, url.dwHostNameLength);
-    std::wstring route(url.lpszUrlPath, url.dwUrlPathLength);
-    if (check) route += L"/check";
+    const auto& endpoint = state.endpoint;
+    auto route = endpoint.path;
+    if (check) route += route == L"/" ? L"check" : L"/check";
 
     const InternetHandle session(WinHttpOpen(L"Fastest-Attempt-Plugin/1",
         WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0));
     if (!session || !WinHttpSetTimeouts(session, 2000, 2000, 5000, 5000)) return 0;
-    const InternetHandle connection(WinHttpConnect(session, host.c_str(), url.nPort, 0));
+    const InternetHandle connection(WinHttpConnect(session, endpoint.host.c_str(), endpoint.port, 0));
     if (!connection) return 0;
-    const DWORD flags = url.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
+    const DWORD flags = endpoint.secure ? WINHTTP_FLAG_SECURE : 0;
     const InternetHandle request(WinHttpOpenRequest(connection, L"POST", route.c_str(),
         nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags));
     if (!request) return 0;
     DWORD disable = WINHTTP_DISABLE_REDIRECTS;
     if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof(disable))) return 0;
 
-    std::wstring headers = L"X-RBR-Driver-ID: " + std::wstring(driverId.begin(), driverId.end()) + L"\r\n";
+    std::wstring headers = L"X-RBR-Driver-ID: " + std::wstring(state.driverId.begin(), state.driverId.end()) + L"\r\n";
     headers += L"X-RSF-Car-ID: " + std::to_wstring(result.car) + L"\r\n";
     headers += L"X-RSF-Track-ID: " + std::to_wstring(result.track) + L"\r\n";
     if (check) headers += L"X-RSF-Time-Ms: " + std::to_wstring(result.timeMs) + L"\r\n";
@@ -112,7 +109,7 @@ void Append(std::vector<char>& dest, const std::string& value) {
 
 DWORD Submit(const UploadState& state, const fs::path& base, const Result& result) {
     std::vector<char> body;
-    const DWORD check = Send(state.driverId, result, true, body);
+    const DWORD check = Send(state, result, true, body);
     if (check != 200 || !state.enabled.load()) return check == 200 ? 0 : check;
     fs::path file = base;
     const auto replay = ReadFileBytes(file.replace_extension(L".rpl"), maxReplay);
@@ -137,7 +134,7 @@ DWORD Submit(const UploadState& state, const fs::path& base, const Result& resul
     body.insert(body.end(), ini.begin(), ini.end());
     Append(body, "\r\n--" + boundary + "--\r\n");
     if (!state.enabled.load()) return 0;
-    return Send(state.driverId, result, false, body,
+    return Send(state, result, false, body,
         L"multipart/form-data; boundary=" + std::wstring(boundary.begin(), boundary.end()));
 }
 }
@@ -145,6 +142,34 @@ DWORD Submit(const UploadState& state, const fs::path& base, const Result& resul
 std::string HashFile(const fs::path& file) {
     const auto bytes = ReadFileBytes(file, 64 * 1024 * 1024);
     return bytes.empty() ? std::string{} : Hash(bytes.data(), bytes.size());
+}
+
+UploadEndpoint LoadEndpoint(const fs::path& settings, const wchar_t* section) {
+    constexpr wchar_t absent[] = L"\x01";
+    wchar_t saved[2049]{};
+    const auto length = GetPrivateProfileStringW(section, L"Endpoint", absent, saved,
+        static_cast<DWORD>(std::size(saved)), settings.c_str());
+    if (length == std::size(saved) - 1) return {};
+
+    std::wstring_view value(saved, length);
+    if (value == absent) {
+        if (!WritePrivateProfileStringW(section, L"Endpoint", defaultEndpoint, settings.c_str())) return {};
+        value = defaultEndpoint;
+    }
+    if (value.empty() || value.find_first_of(L" \t\r\n\\?#") != std::wstring_view::npos) return {};
+
+    URL_COMPONENTSW url{};
+    url.dwStructSize = sizeof(url);
+    url.dwHostNameLength = static_cast<DWORD>(-1);
+    url.dwUrlPathLength = static_cast<DWORD>(-1);
+    if (!WinHttpCrackUrl(value.data(), static_cast<DWORD>(value.size()), ICU_REJECT_USERPWD, &url)
+        || !url.dwHostNameLength || !url.dwUrlPathLength || !url.nPort
+        || (url.nScheme != INTERNET_SCHEME_HTTP && url.nScheme != INTERNET_SCHEME_HTTPS)) return {};
+
+    std::wstring route(url.lpszUrlPath, url.dwUrlPathLength);
+    while (route.size() > 1 && route.back() == L'/') route.pop_back();
+    return {std::wstring(url.lpszHostName, url.dwHostNameLength), std::move(route),
+        url.nPort, url.nScheme == INTERNET_SCHEME_HTTPS};
 }
 
 std::string LoadDriverId(const fs::path& settings, const wchar_t* section) {
@@ -206,7 +231,7 @@ bool Enqueue(const UploadState& state, const fs::path& replay, const Result& res
 }
 
 void UploadPending(const UploadState& state) {
-    if (!state.enabled.load() || state.driverId.empty()) return;
+    if (!state.enabled.load() || state.driverId.empty() || state.endpoint.host.empty()) return;
     std::error_code error;
     for (const auto& item : fs::directory_iterator(state.outbox, error)) {
         if (!state.enabled.load() || !state.running.load()) return;

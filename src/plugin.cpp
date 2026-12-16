@@ -279,6 +279,10 @@ extern "C" RbrPlugin* __cdecl RBR_CreatePlugin(RbrGame* game) {
         const auto previous = GetPrivateProfileIntW(L"HotlapUploader", L"Enabled", 1, settings.c_str());
         state->enabled.store(GetPrivateProfileIntW(settingsSection, L"Enabled",
             static_cast<int>(previous), settings.c_str()) == 1);
+        state->endpoint = LoadEndpoint(settings, settingsSection);
+        if (state->endpoint.host.empty()) {
+            Log(*state, "Invalid or unwritable Endpoint in Fastest-Attempt-Plugin.ini. Uploads paused.");
+        }
         state->driverId = LoadDriverId(settings, settingsSection);
         if (state->driverId.empty()) Log(*state, "Cannot save the automatic driver ID in Fastest-Attempt-Plugin.ini.");
 
