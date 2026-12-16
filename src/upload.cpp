@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <fstream>
+#include <iomanip>
 #include <mutex>
 #include <vector>
 
@@ -43,6 +44,18 @@ std::string Hash(const char* bytes, size_t length) {
     return encoded;
 }
 
+std::string GenerateDriverId() {
+    std::array<unsigned char, 16> bytes{};
+    if (BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()),
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return {};
+    std::string id;
+    for (const auto byte : bytes) {
+        id += hex[byte >> 4];
+        id += hex[byte & 15];
+    }
+    return id;
+}
+
 class InternetHandle {
 public:
     explicit InternetHandle(HINTERNET value) : value_(value) {}
@@ -55,7 +68,7 @@ private:
     HINTERNET value_;
 };
 
-DWORD Send(const std::string& token, Result result, bool check, std::vector<char>& body,
+DWORD Send(const std::string& driverId, const Result& result, bool check, std::vector<char>& body,
     const std::wstring& contentType = L"") {
     URL_COMPONENTSW url{};
     url.dwStructSize = sizeof(url);
@@ -78,7 +91,7 @@ DWORD Send(const std::string& token, Result result, bool check, std::vector<char
     DWORD disable = WINHTTP_DISABLE_REDIRECTS;
     if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof(disable))) return 0;
 
-    std::wstring headers = L"Authorization: Bearer " + std::wstring(token.begin(), token.end()) + L"\r\n";
+    std::wstring headers = L"X-RBR-Driver-ID: " + std::wstring(driverId.begin(), driverId.end()) + L"\r\n";
     headers += L"X-RSF-Car-ID: " + std::to_wstring(result.car) + L"\r\n";
     headers += L"X-RSF-Track-ID: " + std::to_wstring(result.track) + L"\r\n";
     if (check) headers += L"X-RSF-Time-Ms: " + std::to_wstring(result.timeMs) + L"\r\n";
@@ -97,9 +110,9 @@ void Append(std::vector<char>& dest, const std::string& value) {
     dest.insert(dest.end(), value.begin(), value.end());
 }
 
-DWORD Submit(const UploadState& state, const fs::path& base, const std::string& token, Result result) {
+DWORD Submit(const UploadState& state, const fs::path& base, const Result& result) {
     std::vector<char> body;
-    const DWORD check = Send(token, result, true, body);
+    const DWORD check = Send(state.driverId, result, true, body);
     if (check != 200 || !state.enabled.load()) return check == 200 ? 0 : check;
     fs::path file = base;
     const auto replay = ReadFileBytes(file.replace_extension(L".rpl"), maxReplay);
@@ -114,6 +127,8 @@ DWORD Submit(const UploadState& state, const fs::path& base, const std::string& 
     body.reserve(replay.size() + ini.size() + 1024);
     Append(body, "--" + boundary + "\r\nContent-Disposition: form-data; name=\"time_ms\"\r\n\r\n"
         + std::to_string(result.timeMs) + "\r\n");
+    Append(body, "--" + boundary + "\r\nContent-Disposition: form-data; name=\"driver_name\"\r\n\r\n"
+        + result.driverName + "\r\n");
     Append(body, "--" + boundary + "\r\nContent-Disposition: form-data; name=\"replay\"; "
         "filename=\"hotlap.rpl\"\r\nContent-Type: application/octet-stream\r\n\r\n");
     body.insert(body.end(), replay.begin(), replay.end());
@@ -121,8 +136,8 @@ DWORD Submit(const UploadState& state, const fs::path& base, const std::string& 
         "filename=\"hotlap.ini\"\r\nContent-Type: application/octet-stream\r\n\r\n");
     body.insert(body.end(), ini.begin(), ini.end());
     Append(body, "\r\n--" + boundary + "--\r\n");
-    if (!state.enabled.load() || ReadDeviceToken(state) != token) return 0;
-    return Send(token, result, false, body,
+    if (!state.enabled.load()) return 0;
+    return Send(state.driverId, result, false, body,
         L"multipart/form-data; boundary=" + std::wstring(boundary.begin(), boundary.end()));
 }
 }
@@ -132,13 +147,19 @@ std::string HashFile(const fs::path& file) {
     return bytes.empty() ? std::string{} : Hash(bytes.data(), bytes.size());
 }
 
-std::string ReadDeviceToken(const UploadState& state) {
-    const auto bytes = ReadFileBytes(state.root / L"Plugins" / L"Fastest-Attempt-Plugin.token", 80);
-    std::string token(bytes.begin(), bytes.end());
-    const auto last = token.find_last_not_of("\r\n");
-    if (last != 63) return {};
-    token.resize(64);
-    return token.find_first_not_of(hex) == std::string::npos ? token : std::string{};
+std::string LoadDriverId(const fs::path& settings, const wchar_t* section) {
+    wchar_t saved[34]{};
+    if (GetPrivateProfileStringW(section, L"DriverId", L"", saved,
+        static_cast<DWORD>(std::size(saved)), settings.c_str()) == 32
+        && std::wstring(saved).find_first_not_of(L"0123456789abcdef") == std::wstring::npos) {
+        std::string id;
+        for (size_t i = 0; i < 32; ++i) id += static_cast<char>(saved[i]);
+        return id;
+    }
+    const auto id = GenerateDriverId();
+    if (id.empty()) return {};
+    const std::wstring value(id.begin(), id.end());
+    return WritePrivateProfileStringW(section, L"DriverId", value.c_str(), settings.c_str()) ? id : std::string{};
 }
 
 void Log(const UploadState& state, const std::string& message) {
@@ -152,15 +173,12 @@ void Log(const UploadState& state, const std::string& message) {
          << "  " << message << '\n';
 }
 
-bool Enqueue(const UploadState& state, const fs::path& replay, Result result,
-    const std::string& token) {
+bool Enqueue(const UploadState& state, const fs::path& replay, const Result& result) {
     fs::path ini = replay;
     ini.replace_extension(L".ini");
     std::error_code error;
     if (!fs::is_regular_file(replay, error) || !fs::is_regular_file(ini, error)) return false;
-    if (token.empty() || ReadDeviceToken(state) != token) return false;
-    const auto digest = Hash(token.data(), token.size());
-    if (digest.empty()) return false;
+    if (state.driverId.empty()) return false;
 
     auto job = state.outbox / replay.filename();
     const auto pendingReplay = job;
@@ -172,7 +190,8 @@ bool Enqueue(const UploadState& state, const fs::path& replay, Result result,
     if (!error) fs::copy_file(ini, pendingIni, error);
     if (!error) {
         std::ofstream stream(temp);
-        stream << result.car << ' ' << result.track << ' ' << result.timeMs << ' ' << digest << '\n';
+        stream << state.driverId << ' ' << result.car << ' ' << result.track << ' '
+               << result.timeMs << ' ' << std::quoted(result.driverName) << '\n';
         stream.close();
         if (stream && MoveFileExW(temp.c_str(), job.c_str(), MOVEFILE_WRITE_THROUGH)) {
             fs::remove(replay, error);
@@ -187,10 +206,7 @@ bool Enqueue(const UploadState& state, const fs::path& replay, Result result,
 }
 
 void UploadPending(const UploadState& state) {
-    if (!state.enabled.load()) return;
-    const auto token = ReadDeviceToken(state);
-    if (token.empty()) return;
-    const auto digest = Hash(token.data(), token.size());
+    if (!state.enabled.load() || state.driverId.empty()) return;
     std::error_code error;
     for (const auto& item : fs::directory_iterator(state.outbox, error)) {
         if (!state.enabled.load() || !state.running.load()) return;
@@ -199,10 +215,11 @@ void UploadPending(const UploadState& state) {
         std::string owner;
         {
             std::ifstream job(item.path());
-            if (!(job >> result.car >> result.track >> result.timeMs >> owner)) continue;
+            if (!(job >> owner >> result.car >> result.track >> result.timeMs
+                >> std::quoted(result.driverName))) continue;
         }
-        if (owner != digest) continue;
-        const auto status = Submit(state, item.path(), token, result);
+        if (owner != state.driverId) continue;
+        const auto status = Submit(state, item.path(), result);
         if (status == 201 || status == 409) {
             Log(state, status == 201 ? "Personal best uploaded." : "Result skipped: existing best is faster or equal.");
             if (!fs::remove(item.path(), error)) continue;
@@ -214,7 +231,7 @@ void UploadPending(const UploadState& state) {
             auto held = item.path();
             fs::rename(item.path(), held.replace_extension(L".held"), error);
         } else {
-            // Leave the record on disk on disconnect, expired token or server failure.
+            // Leave the record on disk on disconnect or server failure.
             return;
         }
     }

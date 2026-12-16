@@ -30,7 +30,7 @@ constexpr uintptr_t rbrSlot = 0x01260808;
 constexpr int hotlapRank = 2;
 constexpr size_t stageStartedIndex = 6;
 constexpr size_t resultsIndex = 7;
-constexpr char pluginName[] = "Fastest-Attempt-Plugin";
+constexpr char pluginName[] = "Fastest Attempt Plugin";
 constexpr wchar_t settingsSection[] = L"Fastest-Attempt-Plugin";
 
 UploadState* state{};
@@ -44,7 +44,7 @@ struct Run {
     int track{};
     int car{};
     int slot{-1};
-    std::string token;
+    std::string driverName;
 };
 
 // Start, finish and frontend input are delivered on RBR's game thread.
@@ -66,19 +66,31 @@ int CarId(int slot) {
     return static_cast<int>(GetPrivateProfileIntW(section, L"RSFCarID", 0, file.c_str()));
 }
 
+std::string DriverName(const char* player) {
+    if (!player || !*player) return "RBR Driver";
+    const auto length = static_cast<int>(strnlen_s(player, 63));
+    wchar_t wide[64]{};
+    int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, player, length, wide, 64);
+    if (!count) count = MultiByteToWideChar(CP_ACP, 0, player, length, wide, 64);
+    for (int i = 0; i < count; ++i) {
+        if (wide[i] < L' ' || wide[i] == 0x7f) wide[i] = L' ';
+    }
+    char utf8[256]{};
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, count, utf8, 256, nullptr, nullptr);
+    return bytes > 0 ? std::string(utf8, bytes) : "RBR Driver";
+}
+
 void __fastcall OnStageStarted(void* self, void*, int map, const char* player, bool falseStart) {
     originalStart(self, map, player, falseStart);
     active = {};
-    if (!attached.load() || !state->enabled.load() || ReadInt(rsf + rsfEventMode) != hotlapRank) return;
+    if (!attached.load() || !state->enabled.load() || state->driverId.empty()
+        || ReadInt(rsf + rsfEventMode) != hotlapRank) return;
     try {
         const int slot = ReadInt(rbr + rbrSlot);
         const int track = ReadInt(rsf + rsfTrackId);
         const int car = CarId(slot);
-        auto token = ReadDeviceToken(*state);
-        if (token.empty()) {
-            Log(*state, "Hotlap skipped: link your Telegram account and put Fastest-Attempt-Plugin.token in Plugins.");
-        } else if (car > 0 && track > 0) {
-            active = {track, car, slot, std::move(token)};
+        if (car > 0 && track > 0) {
+            active = {track, car, slot, DriverName(player)};
         } else {
             Log(*state, "Hotlap skipped: RSF car or track was unavailable at the start.");
         }
@@ -89,8 +101,7 @@ void __fastcall OnStageStarted(void* self, void*, int map, const char* player, b
 
 void Save(const Run& run, float seconds) {
     if (ReadInt(rsf + rsfEventMode) != hotlapRank || ReadInt(rsf + rsfTrackId) != run.track
-        || ReadInt(rbr + rbrSlot) != run.slot || CarId(run.slot) != run.car
-        || ReadDeviceToken(*state) != run.token) return;
+        || ReadInt(rbr + rbrSlot) != run.slot || CarId(run.slot) != run.car) return;
 
     // RSF's penalty counter is carried separately from the RBR finish callback.
     const int penalty = ReadInt(rsf + rsfPenaltySeconds);
@@ -111,7 +122,7 @@ void Save(const Run& run, float seconds) {
     const auto save = reinterpret_cast<RbrSaveReplay>(rbr + rbrReplaySave);
     // Call the game's entry point so RSF's existing replay hook writes the companion INI.
     const int saved = save(recorder, name, ReadInt(rbr + rbrMap), run.slot, 1);
-    if (saved == 1 && Enqueue(*state, file, {run.car, run.track, time}, run.token)) {
+    if (saved == 1 && Enqueue(*state, file, {run.car, run.track, time, run.driverName})) {
         Log(*state, "Queued Hotlap Rank: car=" + std::to_string(run.car) + " track=" +
             std::to_string(run.track) + " time_ms=" + std::to_string(time));
     } else {
@@ -187,31 +198,56 @@ DWORD WINAPI Worker(void*) {
 
 class HotlapPlugin final : public RbrPlugin {
 public:
-    explicit HotlapPlugin(RbrGame* game) : game_(game) {}
+    explicit HotlapPlugin(RbrGame* game) : game_(game), pendingEnabled_(state->enabled.load()) {}
     ~HotlapPlugin() override {
         state->enabled.store(false);
         state->running.store(false);
     }
     const char* GetName() override { return pluginName; }
     void DrawFrontEndPage() override {
+        constexpr float firstRow = 54.0f;
+        constexpr float rowHeight = 20.0f;
+        // RBR draws the menu background outside this world-view cutout.
+        game_->DrawBlackOut(0.0f, 0.0f, 0.0f, 0.0f);
         game_->SetFont(1);
         game_->SetMenuColor(4);
-        game_->WriteText(50, 80, pluginName);
-        game_->DrawSelection(45, 125, 420, 22);
+        game_->WriteText(30, 24, pluginName);
+        game_->DrawSelection(0, firstRow + (saveSelected_ ? rowHeight : 0.0f), 510, rowHeight);
         game_->SetMenuColor(3);
-        game_->WriteText(55, 125, state->enabled.load() ? "Upload hotlaps: On" : "Upload hotlaps: Off");
+        game_->WriteText(30, firstRow, pendingEnabled_ ? "Upload hotlaps: On" : "Upload hotlaps: Off");
+        game_->WriteText(30, firstRow + rowHeight, "Save");
+        if (feedback_) {
+            game_->SetFont(0);
+            game_->WriteText(30, firstRow + 3 * rowHeight, feedback_);
+        }
     }
     void DrawResultsUI() override {}
-    void HandleFrontEndEvents(char, bool, bool, bool left, bool right, bool select) override {
-        if (!left && !right && !select) return;
-        const bool enabled = !state->enabled.load();
+    void HandleFrontEndEvents(char key, bool up, bool down, bool left, bool right, bool select) override {
+        if (key == 27) {
+            pendingEnabled_ = state->enabled.load();
+            saveSelected_ = false;
+            feedback_ = nullptr;
+            return;
+        }
+        if (up || down) {
+            saveSelected_ = !saveSelected_;
+            return;
+        }
+        if (!saveSelected_) {
+            if (!left && !right && !select) return;
+            pendingEnabled_ = left ? false : (right ? true : !pendingEnabled_);
+            feedback_ = pendingEnabled_ == state->enabled.load() ? nullptr : "Choose Save to apply.";
+            return;
+        }
+        if (!select) return;
         if (!WritePrivateProfileStringW(settingsSection, L"Enabled",
-            enabled ? L"1" : L"0", Settings().c_str())) {
+            pendingEnabled_ ? L"1" : L"0", Settings().c_str())) {
+            feedback_ = "Could not save. Check Plugins folder permissions.";
             Log(*state, "Cannot save the toggle in Fastest-Attempt-Plugin.ini.");
             return;
         }
-        state->enabled.store(enabled);
-        active = {};
+        if (state->enabled.exchange(pendingEnabled_) != pendingEnabled_) active = {};
+        feedback_ = "Saved.";
     }
     void TickFrontEndPage(float) override {}
     void StageStarted(int, const char*, bool) override {}
@@ -220,6 +256,9 @@ public:
 
 private:
     RbrGame* game_;
+    bool pendingEnabled_;
+    bool saveSelected_{false};
+    const char* feedback_{nullptr};
 };
 }
 
@@ -237,9 +276,11 @@ extern "C" RbrPlugin* __cdecl RBR_CreatePlugin(RbrGame* game) {
         state->outbox = state->root / L"Plugins" / L"Fastest-Attempt-Plugin-outbox";
         fs::create_directories(state->outbox);
         const auto settings = Settings();
-        const auto previous = GetPrivateProfileIntW(L"HotlapUploader", L"Enabled", 0, settings.c_str());
+        const auto previous = GetPrivateProfileIntW(L"HotlapUploader", L"Enabled", 1, settings.c_str());
         state->enabled.store(GetPrivateProfileIntW(settingsSection, L"Enabled",
             static_cast<int>(previous), settings.c_str()) == 1);
+        state->driverId = LoadDriverId(settings, settingsSection);
+        if (state->driverId.empty()) Log(*state, "Cannot save the automatic driver ID in Fastest-Attempt-Plugin.ini.");
 
         // The vtable callbacks remain valid until RBR exits, even on frontend destruction.
         HMODULE pin{};
