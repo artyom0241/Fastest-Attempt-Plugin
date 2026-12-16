@@ -1,0 +1,3 @@
+LIBRARY HotlapUploader
+EXPORTS
+    RBR_CreatePlugin
