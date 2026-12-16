@@ -10,5 +10,5 @@ if errorlevel 1 (
     exit /b 1
 )
 if not exist build mkdir build
-cl /nologo /std:c++17 /O2 /W4 /EHsc /MT /LD /DWIN32_LEAN_AND_MEAN /DNOMINMAX /Fobuild\ src\plugin.cpp src\upload.cpp /link /DEF:src\exports.def /OUT:build\HotlapUploader.dll /IMPLIB:build\HotlapUploader.lib bcrypt.lib winhttp.lib
+cl /nologo /std:c++17 /O2 /W4 /EHsc /MT /LD /DWIN32_LEAN_AND_MEAN /DNOMINMAX /Fobuild\ src\plugin.cpp src\upload.cpp /link /DEF:src\exports.def /OUT:build\Fastest-Attempt-Plugin.dll /IMPLIB:build\Fastest-Attempt-Plugin.lib bcrypt.lib winhttp.lib
 exit /b %errorlevel%

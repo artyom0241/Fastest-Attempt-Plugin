@@ -66,7 +66,7 @@ DWORD Send(const std::string& token, Result result, bool check, std::vector<char
     std::wstring route(url.lpszUrlPath, url.dwUrlPathLength);
     if (check) route += L"/check";
 
-    const InternetHandle session(WinHttpOpen(L"RBR Hotlap Uploader/1",
+    const InternetHandle session(WinHttpOpen(L"Fastest-Attempt-Plugin/1",
         WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0));
     if (!session || !WinHttpSetTimeouts(session, 2000, 2000, 5000, 5000)) return 0;
     const InternetHandle connection(WinHttpConnect(session, host.c_str(), url.nPort, 0));
@@ -133,7 +133,7 @@ std::string HashFile(const fs::path& file) {
 }
 
 std::string ReadDeviceToken(const UploadState& state) {
-    const auto bytes = ReadFileBytes(state.root / L"Plugins" / L"HotlapUploader.token", 80);
+    const auto bytes = ReadFileBytes(state.root / L"Plugins" / L"Fastest-Attempt-Plugin.token", 80);
     std::string token(bytes.begin(), bytes.end());
     const auto last = token.find_last_not_of("\r\n");
     if (last != 63) return {};
@@ -146,7 +146,7 @@ void Log(const UploadState& state, const std::string& message) {
     const std::lock_guard lock(mutex);
     SYSTEMTIME local{};
     GetLocalTime(&local);
-    std::ofstream file(state.root / L"Plugins" / L"HotlapUploader.log", std::ios::app);
+    std::ofstream file(state.root / L"Plugins" / L"Fastest-Attempt-Plugin.log", std::ios::app);
     file << local.wYear << '-' << local.wMonth << '-' << local.wDay
          << ' ' << local.wHour << ':' << local.wMinute << ':' << local.wSecond
          << "  " << message << '\n';

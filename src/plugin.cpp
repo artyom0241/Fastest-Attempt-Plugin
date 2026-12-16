@@ -30,6 +30,8 @@ constexpr uintptr_t rbrSlot = 0x01260808;
 constexpr int hotlapRank = 2;
 constexpr size_t stageStartedIndex = 6;
 constexpr size_t resultsIndex = 7;
+constexpr char pluginName[] = "Fastest-Attempt-Plugin";
+constexpr wchar_t settingsSection[] = L"Fastest-Attempt-Plugin";
 
 UploadState* state{};
 uintptr_t rbr{};
@@ -53,7 +55,7 @@ int ReadInt(uintptr_t address) {
 }
 
 fs::path Settings() {
-    return state->root / L"Plugins" / L"HotlapUploader.ini";
+    return state->root / L"Plugins" / L"Fastest-Attempt-Plugin.ini";
 }
 
 int CarId(int slot) {
@@ -74,7 +76,7 @@ void __fastcall OnStageStarted(void* self, void*, int map, const char* player, b
         const int car = CarId(slot);
         auto token = ReadDeviceToken(*state);
         if (token.empty()) {
-            Log(*state, "Hotlap skipped: link your Telegram account and put HotlapUploader.token in Plugins.");
+            Log(*state, "Hotlap skipped: link your Telegram account and put Fastest-Attempt-Plugin.token in Plugins.");
         } else if (car > 0 && track > 0) {
             active = {track, car, slot, std::move(token)};
         } else {
@@ -190,11 +192,11 @@ public:
         state->enabled.store(false);
         state->running.store(false);
     }
-    const char* GetName() override { return "Hotlap Uploader"; }
+    const char* GetName() override { return pluginName; }
     void DrawFrontEndPage() override {
         game_->SetFont(1);
         game_->SetMenuColor(4);
-        game_->WriteText(50, 80, "HOTLAP UPLOADER");
+        game_->WriteText(50, 80, pluginName);
         game_->DrawSelection(45, 125, 420, 22);
         game_->SetMenuColor(3);
         game_->WriteText(55, 125, state->enabled.load() ? "Upload hotlaps: On" : "Upload hotlaps: Off");
@@ -203,9 +205,9 @@ public:
     void HandleFrontEndEvents(char, bool, bool, bool left, bool right, bool select) override {
         if (!left && !right && !select) return;
         const bool enabled = !state->enabled.load();
-        if (!WritePrivateProfileStringW(L"HotlapUploader", L"Enabled",
+        if (!WritePrivateProfileStringW(settingsSection, L"Enabled",
             enabled ? L"1" : L"0", Settings().c_str())) {
-            Log(*state, "Cannot save the toggle in HotlapUploader.ini.");
+            Log(*state, "Cannot save the toggle in Fastest-Attempt-Plugin.ini.");
             return;
         }
         state->enabled.store(enabled);
@@ -232,10 +234,12 @@ extern "C" RbrPlugin* __cdecl RBR_CreatePlugin(RbrGame* game) {
         state = new UploadState;
         state->executable = fs::path(path);
         state->root = state->executable.parent_path();
-        state->outbox = state->root / L"Plugins" / L"HotlapUploader-outbox";
+        state->outbox = state->root / L"Plugins" / L"Fastest-Attempt-Plugin-outbox";
         fs::create_directories(state->outbox);
-        state->enabled.store(GetPrivateProfileIntW(L"HotlapUploader", L"Enabled", 0,
-            Settings().c_str()) == 1);
+        const auto settings = Settings();
+        const auto previous = GetPrivateProfileIntW(L"HotlapUploader", L"Enabled", 0, settings.c_str());
+        state->enabled.store(GetPrivateProfileIntW(settingsSection, L"Enabled",
+            static_cast<int>(previous), settings.c_str()) == 1);
 
         // The vtable callbacks remain valid until RBR exits, even on frontend destruction.
         HMODULE pin{};
