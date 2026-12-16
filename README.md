@@ -1,40 +1,44 @@
-# Fastest-Attempt-Plugin для RallySimFans RBR
+# Fastest Attempt Plugin for RallySimFans RBR
 
-Плагин отправляет личные рекорды в **Time Trial (Hotlap Rank)**. Режим проверяется на старте и на финише. Результат с нулевым временем, просмотр реплея или смена трассы либо машины между стартом и финишем не запускают отправку.
+[Русская версия](README.ru.md)
 
-## Установка
+A Windows plugin for Richard Burns Rally that uploads personal bests from RallySimFans **Time Trial (Hotlap Rank)**. It checks the mode at the start and finish, verifies that the car and stage match, and uploads the replay only when the time improves on the saved best for that installation, car, and stage.
 
-1. Скачай `Fastest-Attempt-Plugin.dll` из [GitHub Releases](https://github.com/artyom0241/Fastest-Attempt-Plugin/releases/latest).
-2. Закрой RBR и скопируй DLL в папку `Plugins` игры.
-3. Запусти RBR и проедь **Time Trial (Hotlap Rank)**. При новой установке загрузка включена. Для отправки результата достаточно установленного плагина и доступного сервера.
+## Installation
 
-В **Options → Plugins → Fastest Attempt Plugin** выбери **Upload hotlaps**. Стрелки ←/→ или Enter меняют предложенное значение. Перейди стрелкой ↓ на **Save** и нажми Enter, чтобы применить выбор и сохранить его после выхода из игры. Плагин показывает **Saved.** после записи.
+1. Download `Fastest-Attempt-Plugin.dll` from [GitHub Releases](https://github.com/artyom0241/Fastest-Attempt-Plugin/releases/latest).
+2. Close RBR and copy the DLL into the game's `Plugins` folder.
+3. Start RBR and finish a run in **Time Trial (Hotlap Rank)** with the upload server available. Uploads are enabled by default on a fresh installation.
 
-При обновлении замени предыдущую DLL и сохрани `Fastest-Attempt-Plugin.ini`. При переходе с ранней сборки под именем `HotlapUploader.dll` убери эту DLL из `Plugins` и перенеси прежнюю настройку, переименовав `HotlapUploader.ini` в `Fastest-Attempt-Plugin.ini`.
+Open **Options → Plugins → Fastest Attempt Plugin** to change **Upload hotlaps**. Use the left or right arrow or Enter to select a setting. Move down to **Save** and press Enter to apply it and keep it across restarts. The plugin displays **Saved.** after writing the setting.
 
-DLL рассчитана на установленную сборку RBR SSE и `rsfdata/RallySimFans.hu.dll`. Контрольные суммы двух файлов и смещения указаны в [src/plugin.cpp](src/plugin.cpp). Если RSF обновит DLL, загрузка результатов остановится до проверки новой версии интеграции. Статус подключения и очередь отражаются в `Plugins\Fastest-Attempt-Plugin.log`.
+When updating, replace the DLL and keep `Fastest-Attempt-Plugin.ini`. If you are upgrading from the early `HotlapUploader.dll` build, remove that DLL from `Plugins` and rename `HotlapUploader.ini` to `Fastest-Attempt-Plugin.ini` to keep your setting.
 
-## Сборка из исходников
+The DLL supports a specific build of RBR SSE and `rsfdata/RallySimFans.hu.dll`. See [plugin.cpp](src/plugin.cpp) for the binary hashes and offsets. If an RSF update changes the DLL, capture pauses until support for the new build is verified. Startup and upload events are recorded in `Plugins\Fastest-Attempt-Plugin.log`.
 
-Установи Visual Studio 2022 Build Tools с MSVC x86 и Windows SDK и запусти `build.cmd`. DLL появится в `build\Fastest-Attempt-Plugin.dll`.
+## Build from source
 
-## Обмен с бэкендом
+Install Visual Studio 2022 Build Tools with the MSVC x86 compiler and the Windows SDK. Run `build.cmd` to produce `build\Fastest-Attempt-Plugin.dll`.
 
-Плагин читает адрес при запуске RBR из `Plugins\Fastest-Attempt-Plugin.ini`. При первом запуске новой версии плагин добавляет параметр со значением для локального сервера.
+## Upload server
+
+The plugin reads its endpoint from `Plugins\Fastest-Attempt-Plugin.ini` when RBR starts. On first run, it adds this default if the setting is missing.
 
 ```ini
 [Fastest-Attempt-Plugin]
 Endpoint=http://localhost:3000/api/hotlap
 ```
 
-Для общего рейтинга открой этот файл в текстовом редакторе, укажи полный URL отправки, например `https://rally.example.com/api/hotlap`, и перезапусти RBR. Плагин добавляет `/check` к пути для проверки личного рекорда. При ошибке в URL отправка ждёт исправления, а реплеи остаются в очереди. После перезапуска очередь отправляется на адрес из конфига.
+For a shared leaderboard, set `Endpoint` to the full upload URL, such as `https://rally.example.com/api/hotlap`, and restart RBR. The plugin appends `/check` when checking a personal best. An invalid URL pauses uploads and leaves the replays in the queue. After you correct the endpoint and restart RBR, the queue uses the configured address.
 
-Плагин использует идентификатор этапа RSF и `RSFCarID` активной машины. Время — финишное время RBR плюс штраф RSF в миллисекундах. Штатное сохранение RSF создаёт `.rpl` и одноимённый `.ini`, который нужен для воспроизведения на другой установке. Сетевые запросы идут в отдельном потоке.
+The plugin sends the RSF stage ID and the active car's `RSFCarID`. It converts the RBR finish time plus the RSF time penalty to milliseconds. RSF saves the `.rpl` replay and a matching `.ini` file, which helps RSF play the replay on another installation. Network requests run on a separate thread.
 
-Имя участника берётся из профиля RBR. Для сравнения личных результатов плагин автоматически создаёт ID установки в `Fastest-Attempt-Plugin.ini`. ID сохраняется после перезапуска и при замене DLL. Для каждой новой установки создаётся свой ID.
+The name in the leaderboard comes from the RBR profile. The plugin automatically creates a persistent installation ID in `Fastest-Attempt-Plugin.ini` to group personal bests. Each fresh installation gets its own ID. Keeping the INI preserves that ID across restarts and DLL updates.
 
-Перед отправкой файлов плагин проверяет время на бэкенде. При отключении загрузки или недоступном сервере уже сохранённые результаты ждут в `Plugins\Fastest-Attempt-Plugin-outbox`. Записи с постоянной ошибкой API получают расширение `.held`. Очередь от старой версии с ключами Telegram остаётся на диске.
+If uploads are disabled or the server is unavailable, saved attempts wait in `Plugins\Fastest-Attempt-Plugin-outbox`. Attempts that receive a permanent API error are marked `.held`. Queued files from the older Telegram-token version are kept on disk.
 
-## Проверка в игре
+See [Best-Attempt-Lap-Logging-System](https://github.com/artyom0241/Best-Attempt-Lap-Logging-System) for server and Telegram setup.
 
-Убедись, что загрузка включена. На одной трассе в одной машине проедь Hotlap Rank, затем закончи более медленную и более быструю попытки. В рейтинге должно остаться самое быстрое время, а на сервере — соответствующий ему реплей. Для проверки фильтра проедь ту же трассу в Practice и перезапусти незаконченный Hotlap. Эти попытки не должны появиться в очереди.
+## Verify in RBR
+
+Enable uploads and finish three Hotlap Rank attempts on the same stage in the same car. Make the second attempt slower and the third faster than the first. The leaderboard should show the fastest time, and the server should keep its matching replay. To check the mode and finish filters, drive the same stage in Practice and restart an unfinished Hotlap Rank attempt. The upload queue should contain only completed Hotlap Rank attempts.
